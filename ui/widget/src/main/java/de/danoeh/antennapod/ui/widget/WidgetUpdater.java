@@ -8,18 +8,20 @@ import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.os.Bundle;
 import android.util.Log;
-import android.view.KeyEvent;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.RemoteViews;
 
+import androidx.media3.common.Player;
+
 import com.bumptech.glide.Glide;
-import com.bumptech.glide.load.resource.bitmap.FitCenter;
+import com.bumptech.glide.load.Transformation;
 import com.bumptech.glide.load.resource.bitmap.RoundedCorners;
-import com.bumptech.glide.request.RequestOptions;
 
 import de.danoeh.antennapod.ui.appstartintent.MediaButtonStarter;
 import de.danoeh.antennapod.ui.common.Converter;
 import de.danoeh.antennapod.storage.preferences.UserPreferences;
+
 import java.util.concurrent.TimeUnit;
 
 import de.danoeh.antennapod.model.playback.MediaType;
@@ -30,6 +32,7 @@ import de.danoeh.antennapod.ui.appstartintent.PlaybackSpeedActivityStarter;
 import de.danoeh.antennapod.ui.appstartintent.VideoPlayerActivityStarter;
 import de.danoeh.antennapod.ui.episodes.ImageResourceUtils;
 import de.danoeh.antennapod.ui.episodes.TimeSpeedConverter;
+import de.danoeh.antennapod.ui.glide.FastBlurTransformation;
 
 /**
  * Updates the state of the player widget.
@@ -79,39 +82,10 @@ public abstract class WidgetUpdater {
         views = new RemoteViews(context.getPackageName(), R.layout.player_widget);
 
         if (widgetState.media != null) {
-            Bitmap icon;
-            int iconSize = context.getResources().getDimensionPixelSize(android.R.dimen.app_icon_size);
             views.setOnClickPendingIntent(R.id.layout_left, startMediaPlayer);
             views.setOnClickPendingIntent(R.id.imgvCover, startMediaPlayer);
+            views.setOnClickPendingIntent(R.id.imgvCoverLarge, startMediaPlayer);
             views.setOnClickPendingIntent(R.id.butPlaybackSpeed, startPlaybackSpeedDialog);
-
-            int radius = context.getResources().getDimensionPixelSize(R.dimen.widget_inner_radius);
-            RequestOptions options = new RequestOptions()
-                    .dontAnimate()
-                    .transform(new FitCenter(), new RoundedCorners(radius));
-
-            try {
-                icon = Glide.with(context)
-                        .asBitmap()
-                        .load(widgetState.media.getImageLocation())
-                        .apply(options)
-                        .submit(iconSize, iconSize)
-                        .get(500, TimeUnit.MILLISECONDS);
-                views.setImageViewBitmap(R.id.imgvCover, icon);
-            } catch (Throwable tr1) {
-                try {
-                    icon = Glide.with(context)
-                            .asBitmap()
-                            .load(ImageResourceUtils.getFallbackImageLocation(widgetState.media))
-                            .apply(options)
-                            .submit(iconSize, iconSize)
-                            .get(500, TimeUnit.MILLISECONDS);
-                    views.setImageViewBitmap(R.id.imgvCover, icon);
-                } catch (Throwable tr2) {
-                    Log.e(TAG, "Error loading the media icon for the widget", tr2);
-                    views.setImageViewResource(R.id.imgvCover, R.mipmap.ic_launcher);
-                }
-            }
 
             views.setTextViewText(R.id.txtvTitle, widgetState.media.getEpisodeTitle());
             views.setViewVisibility(R.id.txtvTitle, View.VISIBLE);
@@ -136,21 +110,20 @@ public abstract class WidgetUpdater {
                 views.setContentDescription(R.id.butPlayExtended, context.getString(R.string.play_label));
             }
             views.setOnClickPendingIntent(R.id.butPlay,
-                    MediaButtonStarter.createPendingIntent(context, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
+                    MediaButtonStarter.createPendingIntent(context, Player.COMMAND_PLAY_PAUSE));
             views.setOnClickPendingIntent(R.id.butPlayExtended,
-                    MediaButtonStarter.createPendingIntent(context, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
+                    MediaButtonStarter.createPendingIntent(context, Player.COMMAND_PLAY_PAUSE));
             views.setOnClickPendingIntent(R.id.butRew,
-                    MediaButtonStarter.createPendingIntent(context, KeyEvent.KEYCODE_MEDIA_REWIND));
+                    MediaButtonStarter.createPendingIntent(context, Player.COMMAND_SEEK_BACK));
             views.setOnClickPendingIntent(R.id.butFastForward,
-                    MediaButtonStarter.createPendingIntent(context, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD));
+                    MediaButtonStarter.createPendingIntent(context, Player.COMMAND_SEEK_FORWARD));
             views.setOnClickPendingIntent(R.id.butSkip,
-                    MediaButtonStarter.createPendingIntent(context, KeyEvent.KEYCODE_MEDIA_NEXT));
+                    MediaButtonStarter.createPendingIntent(context, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM));
         } else {
             // start the app if they click anything
             views.setOnClickPendingIntent(R.id.layout_left, startMediaPlayer);
             views.setOnClickPendingIntent(R.id.butPlay, startMediaPlayer);
-            views.setOnClickPendingIntent(R.id.butPlayExtended,
-                    MediaButtonStarter.createPendingIntent(context, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
+            views.setOnClickPendingIntent(R.id.butPlayExtended, startMediaPlayer);
             views.setViewVisibility(R.id.txtvProgress, View.GONE);
             views.setViewVisibility(R.id.txtvTitle, View.GONE);
             views.setViewVisibility(R.id.txtNoPlaying, View.VISIBLE);
@@ -177,8 +150,11 @@ public abstract class WidgetUpdater {
             boolean showRewind = prefs.getBoolean(PlayerWidget.KEY_WIDGET_REWIND + id, false);
             boolean showFastForward = prefs.getBoolean(PlayerWidget.KEY_WIDGET_FAST_FORWARD + id, false);
             boolean showSkip = prefs.getBoolean(PlayerWidget.KEY_WIDGET_SKIP + id, false);
+            boolean showCoverAsBcg = prefs.getBoolean(PlayerWidget.KEY_WIDGET_COVER_BACKGROUND + id, false);
 
             if (showPlaybackSpeed || showRewind || showSkip || showFastForward) {
+                views.setViewPadding(R.id.textAndButtons, 0, 0, 0,
+                        context.getResources().getDimensionPixelSize(R.dimen.widget_buttons_min_height));
                 views.setInt(R.id.extendedButtonsContainer, "setVisibility", View.VISIBLE);
                 views.setInt(R.id.butPlay, "setVisibility", View.GONE);
                 views.setInt(R.id.butPlaybackSpeed, "setVisibility", showPlaybackSpeed ? View.VISIBLE : View.GONE);
@@ -186,14 +162,89 @@ public abstract class WidgetUpdater {
                 views.setInt(R.id.butFastForward, "setVisibility", showFastForward ? View.VISIBLE : View.GONE);
                 views.setInt(R.id.butSkip, "setVisibility", showSkip ? View.VISIBLE : View.GONE);
             } else {
+                views.setViewPadding(R.id.textAndButtons, 0, 0, 0, 0);
                 views.setInt(R.id.extendedButtonsContainer, "setVisibility", View.GONE);
                 views.setInt(R.id.butPlay, "setVisibility", View.VISIBLE);
             }
 
+            if (showCoverAsBcg) {
+                views.setViewVisibility(R.id.imgvCover, View.GONE);
+                views.setViewVisibility(R.id.imgvCoverLarge, View.GONE);
+                views.setViewVisibility(R.id.imgvBackground, View.VISIBLE);
+                views.setInt(R.id.layout_center, "setGravity", Gravity.CENTER_VERTICAL | Gravity.START);
+                views.setInt(R.id.textAndButtons, "setGravity", Gravity.CENTER_VERTICAL | Gravity.START);
+                int iconSize = 4 * context.getResources().getDimensionPixelSize(android.R.dimen.app_icon_size);
+                Bitmap icon = null;
+                if (widgetState.media != null) {
+                    icon = loadCover(context, iconSize, widgetState.media, new FastBlurTransformation());
+                }
+                if (icon != null) {
+                    views.setImageViewBitmap(R.id.imgvBackground, icon);
+                } else {
+                    views.setViewVisibility(R.id.imgvBackground, View.GONE);
+                }
+            } else {
+                int minHeight = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT);
+                boolean largeCover = minHeight >= 100 && columns >= 2;
+                views.setViewVisibility(R.id.imgvCover, largeCover ? View.GONE : View.VISIBLE);
+                views.setViewVisibility(R.id.imgvCoverLarge, largeCover ? View.VISIBLE : View.GONE);
+                views.setViewVisibility(R.id.imgvBackground, View.GONE);
+                if (largeCover && !(showPlaybackSpeed || showRewind || showSkip || showFastForward)) {
+                    views.setViewPadding(R.id.textAndButtons, 0, 0, 0,
+                            context.getResources().getDimensionPixelSize(R.dimen.widget_buttons_min_height));
+                    views.setInt(R.id.extendedButtonsContainer, "setVisibility", View.VISIBLE);
+                    views.setInt(R.id.butPlay, "setVisibility", View.GONE);
+                    views.setInt(R.id.butPlaybackSpeed, "setVisibility", View.GONE);
+                    views.setInt(R.id.butRew, "setVisibility", View.GONE);
+                    views.setInt(R.id.butFastForward, "setVisibility", View.GONE);
+                    views.setInt(R.id.butSkip, "setVisibility", View.GONE);
+                }
+                int gravity = largeCover ? Gravity.CENTER : Gravity.CENTER_VERTICAL | Gravity.START;
+                views.setInt(R.id.layout_center, "setGravity", gravity);
+                views.setInt(R.id.textAndButtons, "setGravity", gravity);
+                int iconSize = largeCover
+                        ? context.getResources().getDimensionPixelSize(R.dimen.widget_cover_large)
+                        : context.getResources().getDimensionPixelSize(android.R.dimen.app_icon_size);
+                int radius = context.getResources().getDimensionPixelSize(R.dimen.widget_inner_radius);
+                Bitmap icon = null;
+                if (widgetState.media != null) {
+                    icon = loadCover(context, iconSize, widgetState.media, new RoundedCorners(radius));
+                }
+                if (icon != null) {
+                    views.setImageViewBitmap(largeCover ? R.id.imgvCoverLarge : R.id.imgvCover, icon);
+                } else {
+                    views.setImageViewResource(largeCover ? R.id.imgvCoverLarge : R.id.imgvCover, R.mipmap.ic_launcher);
+                }
+            }
             int backgroundColor = prefs.getInt(PlayerWidget.KEY_WIDGET_COLOR + id, PlayerWidget.DEFAULT_COLOR);
             views.setInt(R.id.widgetLayout, "setBackgroundColor", backgroundColor);
 
             manager.updateAppWidget(id, views);
+        }
+    }
+
+    private static Bitmap loadCover(Context context, int iconSize, Playable media, Transformation<Bitmap> transform) {
+        try {
+            return Glide.with(context)
+                    .asBitmap()
+                    .load(media.getImageLocation())
+                    .dontAnimate()
+                    .transform(transform)
+                    .submit(iconSize, iconSize)
+                    .get(500, TimeUnit.MILLISECONDS);
+        } catch (Throwable tr1) {
+            try {
+                return Glide.with(context)
+                        .asBitmap()
+                        .load(ImageResourceUtils.getFallbackImageLocation(media))
+                        .dontAnimate()
+                        .transform(transform)
+                        .submit(iconSize, iconSize)
+                        .get(500, TimeUnit.MILLISECONDS);
+            } catch (Throwable tr2) {
+                Log.e(TAG, "Error loading the media icon for the widget", tr2);
+                return null;
+            }
         }
     }
 

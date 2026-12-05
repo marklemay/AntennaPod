@@ -27,8 +27,8 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
 import com.google.android.material.appbar.MaterialToolbar;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
-import com.google.android.material.snackbar.Snackbar;
 
+import de.danoeh.antennapod.event.MessageEvent;
 import de.danoeh.antennapod.event.playback.SpeedChangedEvent;
 import de.danoeh.antennapod.ui.screen.InboxFragment;
 import de.danoeh.antennapod.ui.screen.SearchFragment;
@@ -56,7 +56,6 @@ import de.danoeh.antennapod.event.FeedItemEvent;
 import de.danoeh.antennapod.event.FeedUpdateRunningEvent;
 import de.danoeh.antennapod.event.PlayerStatusEvent;
 import de.danoeh.antennapod.event.QueueEvent;
-import de.danoeh.antennapod.event.UnreadItemsUpdateEvent;
 import de.danoeh.antennapod.event.playback.PlaybackPositionEvent;
 import de.danoeh.antennapod.ui.episodeslist.EpisodeMultiSelectActionHandler;
 import de.danoeh.antennapod.ui.swipeactions.SwipeActions;
@@ -65,14 +64,14 @@ import de.danoeh.antennapod.model.feed.FeedItem;
 import de.danoeh.antennapod.model.feed.FeedItemFilter;
 import de.danoeh.antennapod.model.feed.SortOrder;
 import de.danoeh.antennapod.storage.preferences.UserPreferences;
-import de.danoeh.antennapod.ui.view.EmptyViewHandler;
+import de.danoeh.antennapod.ui.common.EmptyViewHandler;
 import de.danoeh.antennapod.ui.episodeslist.EpisodeItemListRecyclerView;
-import de.danoeh.antennapod.ui.view.LiftOnScrollListener;
+import de.danoeh.antennapod.ui.common.LiftOnScrollListener;
 import de.danoeh.antennapod.ui.episodeslist.EpisodeItemViewHolder;
-import io.reactivex.Observable;
-import io.reactivex.android.schedulers.AndroidSchedulers;
-import io.reactivex.disposables.Disposable;
-import io.reactivex.schedulers.Schedulers;
+import io.reactivex.rxjava3.core.Observable;
+import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers;
+import io.reactivex.rxjava3.disposables.Disposable;
+import io.reactivex.rxjava3.schedulers.Schedulers;
 
 /**
  * Shows all items in the queue.
@@ -81,6 +80,8 @@ public class QueueFragment extends Fragment implements MaterialToolbar.OnMenuIte
         EpisodeItemListAdapter.OnSelectModeListener {
     public static final String TAG = "QueueFragment";
     private static final String KEY_UP_ARROW = "up_arrow";
+    private static final String SCROLL_POSITION_KEY = "scroll_position";
+    private static final String SCROLL_OFFSET_KEY = "scroll_offset";
 
     private TextView infoBar;
     private EpisodeItemListRecyclerView recyclerView;
@@ -111,17 +112,16 @@ public class QueueFragment extends Fragment implements MaterialToolbar.OnMenuIte
     @Override
     public void onStart() {
         super.onStart();
-        if (queue != null) {
-            recyclerView.restoreScrollPosition(QueueFragment.TAG);
-        }
-        loadItems(true);
+        loadItems();
         EventBus.getDefault().register(this);
     }
 
     @Override
     public void onPause() {
         super.onPause();
-        recyclerView.saveScrollPosition(QueueFragment.TAG);
+        Pair<Integer, Integer> scrollPosition = recyclerView.getScrollPosition();
+        prefs.edit().putInt(SCROLL_POSITION_KEY, scrollPosition.first)
+                .putInt(SCROLL_OFFSET_KEY, scrollPosition.second).apply();
     }
 
     @Override
@@ -139,7 +139,7 @@ public class QueueFragment extends Fragment implements MaterialToolbar.OnMenuIte
         if (queue == null) {
             return;
         } else if (recyclerAdapter == null) {
-            loadItems(true);
+            loadItems();
             return;
         }
         int position;
@@ -156,8 +156,10 @@ public class QueueFragment extends Fragment implements MaterialToolbar.OnMenuIte
             case REMOVED:
             case IRREVERSIBLE_REMOVED:
                 position = FeedItemEvent.indexOfItemWithId(queue, event.item.getId());
-                queue.remove(position);
-                recyclerAdapter.notifyItemRemoved(position);
+                if (position >= 0) {
+                    queue.remove(position);
+                    recyclerAdapter.notifyItemRemoved(position);
+                }
                 break;
             case CLEARED:
                 queue.clear();
@@ -165,25 +167,31 @@ public class QueueFragment extends Fragment implements MaterialToolbar.OnMenuIte
                 break;
             case MOVED:
                 position = FeedItemEvent.indexOfItemWithId(queue, event.item.getId());
-                queue.add(event.position, queue.remove(position));
-                recyclerAdapter.notifyItemMoved(position, event.position);
+                if (position >= 0) {
+                    queue.add(event.position, queue.remove(position));
+                    recyclerAdapter.notifyItemMoved(position, event.position);
+                }
                 break;
             default:
                 return;
         }
         recyclerAdapter.updateDragDropEnabled();
         refreshToolbarState();
-        recyclerView.saveScrollPosition(QueueFragment.TAG);
         refreshInfoBar();
     }
 
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void onEventMainThread(FeedItemEvent event) {
         Log.d(TAG, "onEventMainThread() called with: " + "event = [" + event + "]");
+        if (event.unreadStatusChanged && event.items.isEmpty()) {
+            loadItems();
+            refreshToolbarState();
+            return;
+        }
         if (queue == null) {
             return;
         } else if (recyclerAdapter == null) {
-            loadItems(true);
+            loadItems();
             return;
         }
         for (int i = 0, size = event.items.size(); i < size; i++) {
@@ -195,6 +203,9 @@ public class QueueFragment extends Fragment implements MaterialToolbar.OnMenuIte
                 recyclerAdapter.notifyItemChangedCompat(pos);
                 refreshInfoBar();
             }
+        }
+        if (event.unreadStatusChanged) {
+            refreshToolbarState();
         }
     }
 
@@ -217,7 +228,7 @@ public class QueueFragment extends Fragment implements MaterialToolbar.OnMenuIte
             for (int i = 0; i < recyclerAdapter.getItemCount(); i++) {
                 EpisodeItemViewHolder holder = (EpisodeItemViewHolder)
                         recyclerView.findViewHolderForAdapterPosition(i);
-                if (holder != null && holder.isCurrentlyPlayingItem()) {
+                if (holder != null && holder.isPlayingItem()) {
                     holder.notifyPlaybackPositionUpdated(event);
                     break;
                 }
@@ -227,14 +238,7 @@ public class QueueFragment extends Fragment implements MaterialToolbar.OnMenuIte
 
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void onPlayerStatusChanged(PlayerStatusEvent event) {
-        loadItems(false);
-        refreshToolbarState();
-    }
-
-    @Subscribe(threadMode = ThreadMode.MAIN)
-    public void onUnreadItemsChanged(UnreadItemsUpdateEvent event) {
-        // Sent when playback position is reset
-        loadItems(false);
+        loadItems();
         refreshToolbarState();
     }
 
@@ -312,7 +316,9 @@ public class QueueFragment extends Fragment implements MaterialToolbar.OnMenuIte
             conDialog.createNewDialog().show();
             return true;
         } else if (itemId == R.id.action_search) {
-            ((MainActivity) getActivity()).loadChildFragment(SearchFragment.newInstance());
+            ((MainActivity) getActivity()).loadChildFragment(
+                    SearchFragment.newInstance(new FeedItemFilter(FeedItemFilter.QUEUED,
+                            FeedItemFilter.INCLUDE_ALL_FEED_STATES)));
             return true;
         }
         return false;
@@ -351,11 +357,11 @@ public class QueueFragment extends Fragment implements MaterialToolbar.OnMenuIte
         if (recyclerAdapter != null) {
             recyclerAdapter.updateDragDropEnabled();
         }
-        if (queue.size() == 0) {
+        if (queue.isEmpty()) {
             if (locked) {
-                ((MainActivity) getActivity()).showSnackbarAbovePlayer(R.string.queue_locked, Snackbar.LENGTH_SHORT);
+                EventBus.getDefault().post(new MessageEvent(getString(R.string.queue_locked)));
             } else {
-                ((MainActivity) getActivity()).showSnackbarAbovePlayer(R.string.queue_unlocked, Snackbar.LENGTH_SHORT);
+                EventBus.getDefault().post(new MessageEvent(getString(R.string.queue_unlocked)));
             }
         }
     }
@@ -429,7 +435,6 @@ public class QueueFragment extends Fragment implements MaterialToolbar.OnMenuIte
         if (animator instanceof SimpleItemAnimator) {
             ((SimpleItemAnimator) animator).setSupportsChangeAnimations(false);
         }
-        recyclerView.setRecycledViewPool(((MainActivity) getActivity()).getRecycledViewPool());
         registerForContextMenu(recyclerView);
         recyclerView.addOnScrollListener(new LiftOnScrollListener(root.findViewById(R.id.appbar)));
 
@@ -477,8 +482,7 @@ public class QueueFragment extends Fragment implements MaterialToolbar.OnMenuIte
         floatingSelectMenu.inflate(R.menu.episodes_apply_action_speeddial);
         floatingSelectMenu.setOnMenuItemClickListener(menuItem -> {
             if (recyclerAdapter.getSelectedCount() == 0) {
-                ((MainActivity) getActivity()).showSnackbarAbovePlayer(R.string.no_items_selected_message,
-                        Snackbar.LENGTH_SHORT);
+                EventBus.getDefault().post(new MessageEvent(getString(R.string.no_items_selected_message)));
                 return false;
             }
             new EpisodeMultiSelectActionHandler(getActivity(), menuItem.getItemId())
@@ -496,24 +500,20 @@ public class QueueFragment extends Fragment implements MaterialToolbar.OnMenuIte
     }
 
     private void refreshInfoBar() {
-        String info = getResources().getQuantityString(R.plurals.num_episodes, queue.size(), queue.size());
-        if (!queue.isEmpty()) {
-            long timeLeft = 0;
-            for (FeedItem item : queue) {
-                float playbackSpeed = 1;
-                if (UserPreferences.timeRespectsSpeed()) {
-                    playbackSpeed = PlaybackSpeedUtils.getCurrentPlaybackSpeed(item.getMedia());
-                }
-                if (item.getMedia() != null) {
-                    long itemTimeLeft = item.getMedia().getDuration() - item.getMedia().getPosition();
-                    timeLeft += itemTimeLeft / playbackSpeed;
-                }
+        long timeLeft = 0;
+        for (FeedItem item : queue) {
+            float playbackSpeed = 1;
+            if (UserPreferences.timeRespectsSpeed()) {
+                playbackSpeed = PlaybackSpeedUtils.getCurrentPlaybackSpeed(item.getMedia());
             }
-            info += " • ";
-            info += getString(R.string.time_left_label);
-            info += Converter.getDurationStringLocalized(getResources(), timeLeft, false);
+            if (item.getMedia() != null) {
+                long itemTimeLeft = item.getMedia().getDuration() - item.getMedia().getPosition();
+                timeLeft += (long) (itemTimeLeft / playbackSpeed);
+            }
         }
-        infoBar.setText(info);
+        String episodes = getResources().getQuantityString(R.plurals.num_episodes, queue.size(), queue.size());
+        String time = Converter.getDurationStringLocalized(getResources(), timeLeft, false);
+        infoBar.setText(getString(R.string.queue_time_left_label, episodes, time));
 
         if (recyclerAdapter.inActionMode()) {
             infoBar.setVisibility(View.INVISIBLE);
@@ -522,7 +522,7 @@ public class QueueFragment extends Fragment implements MaterialToolbar.OnMenuIte
         }
     }
 
-    private void loadItems(final boolean restoreScrollPosition) {
+    private void loadItems() {
         Log.d(TAG, "loadItems()");
         if (disposable != null) {
             disposable.dispose();
@@ -534,9 +534,10 @@ public class QueueFragment extends Fragment implements MaterialToolbar.OnMenuIte
             boolean displayGoToInboxButton = DBReader.getTotalEpisodeCount(new FeedItemFilter(FeedItemFilter.NEW)) > 0;
             return new Pair<>(DBReader.getQueue(), displayGoToInboxButton);
         })
-                .subscribeOn(Schedulers.io())
+                .subscribeOn(Schedulers.computation())
                 .observeOn(AndroidSchedulers.mainThread())
                 .subscribe(itemsAndDisplayButton -> {
+                    final boolean restoreScrollPosition = queue == null || queue.isEmpty();
                     queue = itemsAndDisplayButton.first;
                     if (itemsAndDisplayButton.second) {
                         emptyView.setMessage(R.string.no_queue_items_inbox_has_items_label);
@@ -549,7 +550,9 @@ public class QueueFragment extends Fragment implements MaterialToolbar.OnMenuIte
                     recyclerAdapter.setDummyViews(0);
                     recyclerAdapter.updateItems(queue);
                     if (restoreScrollPosition) {
-                        recyclerView.restoreScrollPosition(QueueFragment.TAG);
+                        Pair<Integer, Integer> scrollPosition = new Pair<>(
+                                prefs.getInt(SCROLL_POSITION_KEY, 0), prefs.getInt(SCROLL_OFFSET_KEY, 0));
+                        recyclerView.restoreScrollPosition(scrollPosition);
                     }
                     refreshInfoBar();
                 }, error -> Log.e(TAG, Log.getStackTraceString(error)));

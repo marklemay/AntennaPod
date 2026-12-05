@@ -15,6 +15,7 @@ import java.util.Map;
 
 import de.danoeh.antennapod.model.feed.FeedItem;
 import de.danoeh.antennapod.model.feed.SortOrder;
+import de.danoeh.antennapod.storage.preferences.UserPreferences;
 
 /**
  * Provides method for sorting the a list of {@link FeedItem} according to rules.
@@ -31,6 +32,10 @@ public class FeedItemPermutors {
 
         Comparator<FeedItem> comparator = null;
         Permutor<FeedItem> permutor = null;
+
+        if (SortOrder.GLOBAL_DEFAULT.equals(sortOrder)) {
+            sortOrder = UserPreferences.getPrefGlobalSortedOrder();
+        }
 
         switch (sortOrder) {
             case EPISODE_TITLE_A_Z:
@@ -79,8 +84,8 @@ public class FeedItemPermutors {
                 comparator = (f1, f2) -> Long.compare(size(f2), size(f1));
                 break;
             case COMPLETION_DATE_NEW_OLD:
-                comparator = (f1, f2) -> f2.getMedia().getPlaybackCompletionDate()
-                        .compareTo(f1.getMedia().getPlaybackCompletionDate());
+                comparator = (f1, f2) -> f2.getMedia().getLastPlayedTimeHistory()
+                        .compareTo(f1.getMedia().getLastPlayedTimeHistory());
                 break;
             default:
                 throw new IllegalArgumentException("Permutor not implemented");

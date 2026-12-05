@@ -18,7 +18,9 @@ import de.danoeh.antennapod.model.feed.FeedItem;
 import de.danoeh.antennapod.model.feed.FeedItemFilter;
 import de.danoeh.antennapod.model.feed.FeedMedia;
 import de.danoeh.antennapod.model.feed.FeedOrder;
+import de.danoeh.antennapod.model.feed.FeedPreferences;
 import de.danoeh.antennapod.model.feed.SortOrder;
+import de.danoeh.antennapod.model.feed.VolumeAdaptionSetting;
 import de.danoeh.antennapod.storage.database.DBReader;
 import de.danoeh.antennapod.storage.database.DBWriter;
 import de.danoeh.antennapod.storage.database.NavDrawerData;
@@ -115,7 +117,7 @@ public class DbReaderTest {
         @Test
         public void testFeedListDownloadUrls() {
             List<Feed> feeds = saveFeedlist(10, 0, false);
-            List<String> urls = DBReader.getFeedListDownloadUrls();
+            List<String> urls = DBReader.getFeedListDownloadUrls(false);
             assertNotNull(urls);
             assertEquals(feeds.size(), urls.size());
             for (int i = 0; i < urls.size(); i++) {
@@ -136,7 +138,7 @@ public class DbReaderTest {
                     items.add(item);
                 }
             }
-            DBReader.loadAdditionalFeedItemListData(items);
+            DBReader.loadFeedDataOfFeedItemList(items);
             for (int i = 0; i < numFeeds; i++) {
                 for (int j = 0; j < numItems; j++) {
                     FeedItem item = feeds.get(i).getItems().get(j);
@@ -314,6 +316,64 @@ public class DbReaderTest {
         }
 
         @Test
+        public void testGetAutoDownloadCandidates() {
+            List<Feed> feeds = saveFeedlist(7, 1, true);
+            Feed noMediaFeed = saveFeedlist(1, 1, false).get(0);
+            feeds.add(noMediaFeed);
+            for (Feed feed : feeds) {
+                feed.setPreferences(new FeedPreferences(feed.getId(), FeedPreferences.AutoDownloadSetting.GLOBAL,
+                        FeedPreferences.AutoDeleteAction.GLOBAL, VolumeAdaptionSetting.OFF,
+                        FeedPreferences.NewEpisodesAction.GLOBAL, null, null));
+            }
+
+            feeds.get(0).getPreferences().setAutoDownload(FeedPreferences.AutoDownloadSetting.ENABLED);
+            feeds.get(1).getPreferences().setAutoDownload(FeedPreferences.AutoDownloadSetting.GLOBAL);
+            feeds.get(2).getPreferences().setAutoDownload(FeedPreferences.AutoDownloadSetting.DISABLED);
+            feeds.get(3).getPreferences().setAutoDownload(FeedPreferences.AutoDownloadSetting.ENABLED);
+            feeds.get(3).getItems().get(0).getMedia().setDownloaded(true, System.currentTimeMillis());
+            feeds.get(4).getPreferences().setAutoDownload(FeedPreferences.AutoDownloadSetting.ENABLED);
+            feeds.get(4).getItems().get(0).disableAutoDownload();
+            feeds.get(5).getPreferences().setAutoDownload(FeedPreferences.AutoDownloadSetting.ENABLED);
+            feeds.get(5).setDownloadUrl(Feed.PREFIX_LOCAL_FOLDER + "test");
+            feeds.get(6).getPreferences().setAutoDownload(FeedPreferences.AutoDownloadSetting.ENABLED);
+            feeds.get(6).setState(Feed.STATE_ARCHIVED);
+            noMediaFeed.getPreferences().setAutoDownload(FeedPreferences.AutoDownloadSetting.ENABLED);
+
+            PodDBAdapter adapter = PodDBAdapter.getInstance();
+            adapter.open();
+            for (Feed feed : feeds) {
+                feed.getItems().get(0).setNew();
+                adapter.setCompleteFeed(feed);
+            }
+            adapter.setQueue(Arrays.asList(feeds.get(0).getItems().get(0), feeds.get(2).getItems().get(0),
+                    feeds.get(3).getItems().get(0), feeds.get(4).getItems().get(0),
+                    feeds.get(5).getItems().get(0), noMediaFeed.getItems().get(0)));
+            adapter.close();
+
+            List<FeedItem> candidates = DBReader.getAutoDownloadCandidates(false, false);
+            assertEquals(1, candidates.size());
+            assertEquals(feeds.get(0).getItems().get(0).getId(), candidates.get(0).getId());
+
+            candidates = DBReader.getAutoDownloadCandidates(true, false);
+            assertEquals(2, candidates.size());
+            List<Long> candidateIds = new ArrayList<>();
+            for (FeedItem candidate : candidates) {
+                candidateIds.add(candidate.getId());
+            }
+            assertTrue(candidateIds.contains(feeds.get(0).getItems().get(0).getId()));
+            assertTrue(candidateIds.contains(feeds.get(1).getItems().get(0).getId()));
+
+            candidates = DBReader.getAutoDownloadCandidates(false, true);
+            assertEquals(2, candidates.size());
+            candidateIds.clear();
+            for (FeedItem candidate : candidates) {
+                candidateIds.add(candidate.getId());
+            }
+            assertTrue(candidateIds.contains(feeds.get(0).getItems().get(0).getId()));
+            assertTrue(candidateIds.contains(feeds.get(2).getItems().get(0).getId()));
+        }
+
+        @Test
         public void testGetPlaybackHistoryLength() {
             final int totalItems = 100;
 
@@ -324,9 +384,9 @@ public class DbReaderTest {
                 adapter.open();
                 for (int i = 0; i < playedItems; ++i) {
                     FeedMedia m = feed.getItems().get(i).getMedia();
-                    m.setPlaybackCompletionDate(new Date(i + 1));
+                    m.setLastPlayedTimeHistory(new Date(i + 1));
 
-                    adapter.setFeedMediaPlaybackCompletionDate(m);
+                    adapter.setFeedMediaLastPlayedTimeHistory(m);
                 }
                 adapter.close();
 
@@ -342,8 +402,9 @@ public class DbReaderTest {
             final int numItems = 10;
             DbTestUtils.saveFeedlist(numFeeds, numItems, true);
             NavDrawerData navDrawerData = DBReader.getNavDrawerData(
-                    UserPreferences.getSubscriptionsFilter(), FeedOrder.COUNTER, FeedCounter.SHOW_NEW);
-            assertEquals(numFeeds, navDrawerData.items.size());
+                    UserPreferences.getSubscriptionsFilter(), FeedOrder.COUNTER, FeedCounter.SHOW_NEW,
+                    Feed.STATE_SUBSCRIBED);
+            assertEquals(numFeeds, navDrawerData.feeds.size());
             assertEquals(0, navDrawerData.numNewItems);
             assertEquals(0, navDrawerData.queueSize);
         }
@@ -372,8 +433,9 @@ public class DbReaderTest {
             adapter.close();
 
             NavDrawerData navDrawerData = DBReader.getNavDrawerData(
-                    UserPreferences.getSubscriptionsFilter(), FeedOrder.COUNTER, FeedCounter.SHOW_NEW);
-            assertEquals(numFeeds, navDrawerData.items.size());
+                    UserPreferences.getSubscriptionsFilter(), FeedOrder.COUNTER, FeedCounter.SHOW_NEW,
+                    Feed.STATE_SUBSCRIBED);
+            assertEquals(numFeeds, navDrawerData.feeds.size());
             assertEquals(numNew, navDrawerData.numNewItems);
             assertEquals(numQueue, navDrawerData.queueSize);
         }
@@ -469,7 +531,7 @@ public class DbReaderTest {
         private int paramOffset;
         private int paramLimit;
 
-        @ParameterizedRobolectricTestRunner.Parameters
+        @ParameterizedRobolectricTestRunner.Parameters(name = "offset={0} limit={1}")
         public static Collection<Object[]> data() {
             List<Integer> limits = Arrays.asList(1, 20, 100);
             List<Integer> offsets = Arrays.asList(0, 10, 20);
@@ -506,8 +568,8 @@ public class DbReaderTest {
             adapter.open();
             for (int i = 0; i < playedItems; i++) {
                 FeedMedia m = feed.getItems().get(i).getMedia();
-                m.setPlaybackCompletionDate(new Date(i + 1));
-                adapter.setFeedMediaPlaybackCompletionDate(m);
+                m.setLastPlayedTimeHistory(new Date(i + 1));
+                adapter.setFeedMediaLastPlayedTimeHistory(m);
                 ids[ids.length - 1 - i] = m.getItem().getId();
             }
             adapter.close();
@@ -520,7 +582,7 @@ public class DbReaderTest {
                     numReturnedItems, saved.size());
             for (int i = 0; i < numReturnedItems; i++) {
                 FeedItem item = saved.get(i);
-                assertNotNull(item.getMedia().getPlaybackCompletionDate());
+                assertNotNull(item.getMedia().getLastPlayedTimeHistory());
                 assertEquals(String.format("Wrong sort order with offset %d and limit %d: ",
                                 paramOffset, paramLimit),
                         item.getId(), ids[paramOffset + i]);

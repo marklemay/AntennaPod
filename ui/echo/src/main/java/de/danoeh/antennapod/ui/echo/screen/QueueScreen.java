@@ -13,10 +13,10 @@ import de.danoeh.antennapod.ui.echo.R;
 import de.danoeh.antennapod.ui.echo.background.StripesBackground;
 import de.danoeh.antennapod.ui.echo.databinding.SimpleEchoScreenBinding;
 import de.danoeh.antennapod.ui.episodes.PlaybackSpeedUtils;
-import io.reactivex.Observable;
-import io.reactivex.android.schedulers.AndroidSchedulers;
-import io.reactivex.disposables.Disposable;
-import io.reactivex.schedulers.Schedulers;
+import io.reactivex.rxjava3.core.Observable;
+import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers;
+import io.reactivex.rxjava3.disposables.Disposable;
+import io.reactivex.rxjava3.schedulers.Schedulers;
 
 import java.util.Calendar;
 
@@ -76,7 +76,7 @@ public class QueueScreen extends EchoScreen {
             disposable.dispose();
         }
         disposable = Observable.fromCallable(DBReader::getQueue)
-                .subscribeOn(Schedulers.io())
+                .subscribeOn(Schedulers.computation())
                 .observeOn(AndroidSchedulers.mainThread())
                 .subscribe(queue -> {
                     long queueSecondsLeft = 0;
@@ -87,7 +87,7 @@ public class QueueScreen extends EchoScreen {
                         }
                         if (item.getMedia() != null) {
                             long itemTimeLeft = item.getMedia().getDuration() - item.getMedia().getPosition();
-                            queueSecondsLeft += itemTimeLeft / playbackSpeed;
+                            queueSecondsLeft += (long) (itemTimeLeft / playbackSpeed);
                         }
                     }
                     queueSecondsLeft /= 1000;

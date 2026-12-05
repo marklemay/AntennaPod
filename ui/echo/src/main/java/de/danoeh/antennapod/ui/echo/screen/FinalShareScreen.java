@@ -21,10 +21,10 @@ import de.danoeh.antennapod.ui.echo.EchoConfig;
 import de.danoeh.antennapod.ui.echo.R;
 import de.danoeh.antennapod.ui.echo.background.FinalShareBackground;
 import de.danoeh.antennapod.ui.echo.databinding.SimpleEchoScreenBinding;
-import io.reactivex.Observable;
-import io.reactivex.android.schedulers.AndroidSchedulers;
-import io.reactivex.disposables.Disposable;
-import io.reactivex.schedulers.Schedulers;
+import io.reactivex.rxjava3.core.Observable;
+import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers;
+import io.reactivex.rxjava3.disposables.Disposable;
+import io.reactivex.rxjava3.schedulers.Schedulers;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -119,7 +119,7 @@ public class FinalShareScreen extends EchoScreen {
                     }
                     return statisticsData;
                 })
-        .subscribeOn(Schedulers.io())
+        .subscribeOn(Schedulers.computation())
         .observeOn(AndroidSchedulers.mainThread())
         .subscribe(result -> { },
                 error -> Log.e(TAG, Log.getStackTraceString(error)));

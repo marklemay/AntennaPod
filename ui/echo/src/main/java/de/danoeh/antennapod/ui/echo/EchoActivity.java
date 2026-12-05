@@ -17,11 +17,11 @@ import de.danoeh.antennapod.ui.echo.screen.IntroScreen;
 import de.danoeh.antennapod.ui.echo.screen.QueueScreen;
 import de.danoeh.antennapod.ui.echo.screen.ThanksScreen;
 import de.danoeh.antennapod.ui.echo.screen.TimeReleasePlayScreen;
-import io.reactivex.Flowable;
-import io.reactivex.Observable;
-import io.reactivex.android.schedulers.AndroidSchedulers;
-import io.reactivex.disposables.Disposable;
-import io.reactivex.schedulers.Schedulers;
+import io.reactivex.rxjava3.core.Flowable;
+import io.reactivex.rxjava3.core.Observable;
+import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers;
+import io.reactivex.rxjava3.disposables.Disposable;
+import io.reactivex.rxjava3.schedulers.Schedulers;
 
 import java.util.Collections;
 import java.util.List;
@@ -88,7 +88,7 @@ public class EchoActivity extends AppCompatActivity {
     protected void onStart() {
         super.onStart();
         redrawTimer = Flowable.timer(20, TimeUnit.MILLISECONDS)
-                .observeOn(Schedulers.io())
+                .observeOn(Schedulers.computation())
                 .repeat()
                 .subscribe(i -> {
                     if (progressPaused) {
@@ -143,7 +143,7 @@ public class EchoActivity extends AppCompatActivity {
                             Long.compare(item2.timePlayed, item1.timePlayed));
                     return statisticsData;
                 })
-                .subscribeOn(Schedulers.io())
+                .subscribeOn(Schedulers.computation())
                 .observeOn(AndroidSchedulers.mainThread())
                 .subscribe(result -> {
                     for (EchoScreen screen : screens) {

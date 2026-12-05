@@ -11,7 +11,6 @@ import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
-import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.util.Pair;
@@ -21,19 +20,17 @@ import androidx.recyclerview.widget.RecyclerView;
 import com.bumptech.glide.Glide;
 import com.bumptech.glide.request.RequestOptions;
 import com.google.android.material.appbar.MaterialToolbar;
-import com.google.android.material.snackbar.Snackbar;
 import de.danoeh.antennapod.R;
 import de.danoeh.antennapod.activity.MainActivity;
 import de.danoeh.antennapod.databinding.FeedItemListFragmentBinding;
 import de.danoeh.antennapod.event.EpisodeDownloadEvent;
-import de.danoeh.antennapod.event.FavoritesEvent;
 import de.danoeh.antennapod.event.FeedEvent;
 import de.danoeh.antennapod.event.FeedItemEvent;
 import de.danoeh.antennapod.event.FeedListUpdateEvent;
 import de.danoeh.antennapod.event.FeedUpdateRunningEvent;
+import de.danoeh.antennapod.event.MessageEvent;
 import de.danoeh.antennapod.event.PlayerStatusEvent;
 import de.danoeh.antennapod.event.QueueEvent;
-import de.danoeh.antennapod.event.UnreadItemsUpdateEvent;
 import de.danoeh.antennapod.event.playback.PlaybackPositionEvent;
 import de.danoeh.antennapod.model.download.DownloadResult;
 import de.danoeh.antennapod.model.feed.Feed;
@@ -46,9 +43,9 @@ import de.danoeh.antennapod.storage.preferences.UserPreferences;
 import de.danoeh.antennapod.ui.CoverLoader;
 import de.danoeh.antennapod.ui.FeedItemFilterDialog;
 import de.danoeh.antennapod.ui.MenuItemUtils;
-import de.danoeh.antennapod.ui.TransitionEffect;
 import de.danoeh.antennapod.ui.appstartintent.MainActivityStarter;
 import de.danoeh.antennapod.ui.cleaner.HtmlToPlainText;
+import de.danoeh.antennapod.ui.common.ClipboardUtils;
 import de.danoeh.antennapod.ui.common.IntentUtils;
 import de.danoeh.antennapod.ui.common.OnCollapseChangeListener;
 import de.danoeh.antennapod.ui.episodeslist.EpisodeItemListAdapter;
@@ -64,20 +61,20 @@ import de.danoeh.antennapod.ui.screen.episode.ItemPagerFragment;
 import de.danoeh.antennapod.ui.screen.feed.preferences.FeedSettingsFragment;
 import de.danoeh.antennapod.ui.screen.subscriptions.FeedMenuHandler;
 import de.danoeh.antennapod.ui.swipeactions.SwipeActions;
-import io.reactivex.Completable;
-import io.reactivex.Maybe;
-import io.reactivex.Observable;
-import io.reactivex.android.schedulers.AndroidSchedulers;
-import io.reactivex.disposables.Disposable;
-import io.reactivex.schedulers.Schedulers;
+import io.reactivex.rxjava3.core.Completable;
+import io.reactivex.rxjava3.core.Maybe;
+import io.reactivex.rxjava3.core.Observable;
+import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers;
+import io.reactivex.rxjava3.disposables.Disposable;
+import io.reactivex.rxjava3.schedulers.Schedulers;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.Validate;
 import org.greenrobot.eventbus.EventBus;
 import org.greenrobot.eventbus.Subscribe;
 import org.greenrobot.eventbus.ThreadMode;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.ExecutionException;
 
 /**
@@ -101,6 +98,7 @@ public class FeedItemlistFragment extends Fragment implements AdapterView.OnItem
     private Feed feed;
     private Disposable disposable;
     private FeedItemListFragmentBinding viewBinding;
+    private Pair<Integer, Integer> scrollPosition = null;
 
     /**
      * Creates new ItemlistFragment which shows the Feeditems of a specific
@@ -122,7 +120,7 @@ public class FeedItemlistFragment extends Fragment implements AdapterView.OnItem
         super.onCreate(savedInstanceState);
 
         Bundle args = getArguments();
-        Validate.notNull(args);
+        Objects.requireNonNull(args);
         feedID = args.getLong(ARGUMENT_FEED_ID);
     }
 
@@ -145,7 +143,6 @@ public class FeedItemlistFragment extends Fragment implements AdapterView.OnItem
         }
         if (getActivity() instanceof MainActivity) {
             ((MainActivity) getActivity()).setupToolbarToggle(viewBinding.toolbar, displayUpArrow);
-            viewBinding.recyclerView.setRecycledViewPool(((MainActivity) getActivity()).getRecycledViewPool());
         } else {
             viewBinding.toolbar.setNavigationIcon(R.drawable.ic_close);
             viewBinding.toolbar.setNavigationOnClickListener(view -> getActivity().finish());
@@ -198,14 +195,13 @@ public class FeedItemlistFragment extends Fragment implements AdapterView.OnItem
         viewBinding.floatingSelectMenu.inflate(R.menu.episodes_apply_action_speeddial);
         viewBinding.floatingSelectMenu.setOnMenuItemClickListener(menuItem -> {
             if (adapter.getSelectedCount() == 0) {
-                ((MainActivity) getActivity()).showSnackbarAbovePlayer(R.string.no_items_selected_message,
-                        Snackbar.LENGTH_SHORT);
+                EventBus.getDefault().post(new MessageEvent(getString(R.string.no_items_selected_message)));
                 return false;
             }
             EpisodeMultiSelectActionHandler handler
                     = new EpisodeMultiSelectActionHandler(getActivity(), menuItem.getItemId());
             Completable.fromAction(() -> handleActionForAllSelectedItems(handler))
-                    .subscribeOn(Schedulers.io())
+                    .subscribeOn(Schedulers.computation())
                     .observeOn(AndroidSchedulers.mainThread())
                     .subscribe(() -> adapter.endSelectMode(),
                             error -> Log.e(TAG, Log.getStackTraceString(error)));
@@ -247,6 +243,12 @@ public class FeedItemlistFragment extends Fragment implements AdapterView.OnItem
     }
 
     @Override
+    public void onPause() {
+        super.onPause();
+        scrollPosition = viewBinding.recyclerView.getScrollPosition();
+    }
+
+    @Override
     public void onDestroyView() {
         super.onDestroyView();
 
@@ -272,16 +274,18 @@ public class FeedItemlistFragment extends Fragment implements AdapterView.OnItem
         if (StringUtils.isBlank(feed.getLink())) {
             viewBinding.toolbar.getMenu().findItem(R.id.visit_website_item).setVisible(false);
         }
-        if (feed.isLocalFeed()) {
-            viewBinding.toolbar.getMenu().findItem(R.id.share_feed).setVisible(false);
-        }
         if (feed.getState() == Feed.STATE_NOT_SUBSCRIBED) {
             viewBinding.toolbar.getMenu().findItem(R.id.sort_items).setVisible(false);
             viewBinding.toolbar.getMenu().findItem(R.id.refresh_item).setVisible(false);
-            viewBinding.toolbar.getMenu().findItem(R.id.rename_item).setVisible(false);
-            viewBinding.toolbar.getMenu().findItem(R.id.remove_feed).setVisible(false);
-            viewBinding.toolbar.getMenu().findItem(R.id.remove_all_inbox_item).setVisible(false);
             viewBinding.toolbar.getMenu().findItem(R.id.action_search).setVisible(false);
+        } else if (feed.getState() == Feed.STATE_ARCHIVED) {
+            viewBinding.toolbar.getMenu().findItem(R.id.sort_items).setVisible(false);
+        }
+        FeedMenuHandler.onPrepareMenu(viewBinding.toolbar.getMenu(), Collections.singletonList(feed));
+        if (!(getActivity() instanceof MainActivity)) {
+            viewBinding.toolbar.getMenu().findItem(R.id.action_search).setVisible(false);
+            viewBinding.toolbar.getMenu().findItem(R.id.remove_archive_feed).setVisible(false);
+            viewBinding.toolbar.getMenu().findItem(R.id.remove_restore_feed).setVisible(false);
         }
     }
 
@@ -321,21 +325,33 @@ public class FeedItemlistFragment extends Fragment implements AdapterView.OnItem
         } else if (item.getItemId() == R.id.sort_items) {
             SingleFeedSortDialog.newInstance(feed).show(getChildFragmentManager(), "SortDialog");
             return true;
-        } else if (item.getItemId() == R.id.remove_feed) {
-            RemoveFeedDialog.show(getContext(), feed, () -> {
-                ((MainActivity) getActivity()).loadFragment(UserPreferences.getDefaultPage(), null);
-                // Make sure fragment is hidden before actually starting to delete
-                getActivity().getSupportFragmentManager().executePendingTransactions();
-            });
+        } else if (item.getItemId() == R.id.remove_archive_feed || item.getItemId() == R.id.remove_restore_feed) {
+            new RemoveFeedDialogClose(Collections.singletonList(feed)).show(getParentFragmentManager(), null);
             return true;
         } else if (item.getItemId() == R.id.action_search) {
             ((MainActivity) getActivity()).loadChildFragment(SearchFragment.newInstance(feed.getId(), feed.getTitle()));
             return true;
         }
 
-        Runnable showRemovedAllSnackbar = () -> ((MainActivity) getActivity())
-                .showSnackbarAbovePlayer(R.string.removed_all_inbox_msg, Toast.LENGTH_SHORT);
-        return FeedMenuHandler.onMenuItemClicked(this, item.getItemId(), feed, showRemovedAllSnackbar);
+        return FeedMenuHandler.onMenuItemClicked(this, item.getItemId(), feed);
+    }
+
+    public static class RemoveFeedDialogClose extends RemoveFeedDialog {
+        public RemoveFeedDialogClose(@NonNull List<Feed> feeds) {
+            super(feeds);
+        }
+
+        public RemoveFeedDialogClose() {
+            super();
+        }
+
+        @Override
+        protected void onRemoveButtonPressed() {
+            // Make sure fragment is hidden before actually starting to delete
+            ((MainActivity) getActivity()).loadFragment(UserPreferences.getDefaultPage(), null);
+            getActivity().getSupportFragmentManager().executePendingTransactions();
+            super.onRemoveButtonPressed();
+        }
     }
 
     @Override
@@ -383,6 +399,10 @@ public class FeedItemlistFragment extends Fragment implements AdapterView.OnItem
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void onEventMainThread(FeedItemEvent event) {
         Log.d(TAG, "onEventMainThread() called with: " + "event = [" + event + "]");
+        if (event.unreadStatusChanged && event.items.isEmpty()) {
+            updateUi();
+            return;
+        }
         if (feed == null || feed.getItems() == null) {
             return;
         }
@@ -393,6 +413,10 @@ public class FeedItemlistFragment extends Fragment implements AdapterView.OnItem
                 feed.getItems().remove(pos);
                 feed.getItems().add(pos, item);
                 adapter.notifyItemChangedCompat(pos);
+            } else if (item.getFeedId() == feedID) {
+                // Filtered-out item of this feed was touched, reload all
+                updateUi();
+                return;
             }
         }
     }
@@ -415,16 +439,11 @@ public class FeedItemlistFragment extends Fragment implements AdapterView.OnItem
         for (int i = 0; i < adapter.getItemCount(); i++) {
             EpisodeItemViewHolder holder = (EpisodeItemViewHolder)
                     viewBinding.recyclerView.findViewHolderForAdapterPosition(i);
-            if (holder != null && holder.isCurrentlyPlayingItem()) {
+            if (holder != null && holder.isPlayingItem()) {
                 holder.notifyPlaybackPositionUpdated(event);
                 break;
             }
         }
-    }
-
-    @Subscribe(threadMode = ThreadMode.MAIN)
-    public void favoritesChanged(FavoritesEvent event) {
-        updateUi();
     }
 
     @Subscribe(threadMode = ThreadMode.MAIN)
@@ -457,11 +476,6 @@ public class FeedItemlistFragment extends Fragment implements AdapterView.OnItem
     }
 
     @Subscribe(threadMode = ThreadMode.MAIN)
-    public void onUnreadItemsChanged(UnreadItemsUpdateEvent event) {
-        updateUi();
-    }
-
-    @Subscribe(threadMode = ThreadMode.MAIN)
     public void onFeedListChanged(FeedListUpdateEvent event) {
         if (feed != null && event.contains(feed)) {
             updateUi();
@@ -488,7 +502,8 @@ public class FeedItemlistFragment extends Fragment implements AdapterView.OnItem
         } else {
             viewBinding.header.txtvFailure.setVisibility(View.GONE);
         }
-        if (!feed.getPreferences().getKeepUpdated() && feed.getState() == Feed.STATE_SUBSCRIBED) {
+        if ((!feed.getPreferences().getKeepUpdated() && feed.getState() != Feed.STATE_NOT_SUBSCRIBED)
+                || feed.getState() == Feed.STATE_ARCHIVED) {
             viewBinding.header.txtvUpdatesDisabled.setText(R.string.updates_disabled_label);
             viewBinding.header.txtvUpdatesDisabled.setVisibility(View.VISIBLE);
         } else {
@@ -497,7 +512,7 @@ public class FeedItemlistFragment extends Fragment implements AdapterView.OnItem
         viewBinding.header.txtvTitle.setText(feed.getTitle());
         viewBinding.header.txtvAuthor.setText(feed.getAuthor());
         viewBinding.header.descriptionContainer.setVisibility(View.GONE);
-        if (feed.getState() != Feed.STATE_SUBSCRIBED) {
+        if (feed.getState() == Feed.STATE_NOT_SUBSCRIBED) {
             viewBinding.header.descriptionContainer.setVisibility(View.VISIBLE);
             viewBinding.header.headerDescriptionLabel.setText(HtmlToPlainText.getPlainText(feed.getDescription()));
             viewBinding.header.subscribeNagLabel.setVisibility(
@@ -515,13 +530,16 @@ public class FeedItemlistFragment extends Fragment implements AdapterView.OnItem
         } else {
             viewBinding.header.txtvInformation.setVisibility(View.GONE);
         }
-        boolean isSubscribed = feed.getState() == Feed.STATE_SUBSCRIBED;
-        viewBinding.header.butShowInfo.setVisibility(isSubscribed ? View.VISIBLE : View.GONE);
-        viewBinding.header.butFilter.setVisibility(isSubscribed ? View.VISIBLE : View.GONE);
-        viewBinding.header.butShowSettings.setVisibility(isSubscribed ? View.VISIBLE : View.GONE);
-        viewBinding.header.butSubscribe.setVisibility(isSubscribed ? View.GONE : View.VISIBLE);
+        boolean isNotSubscribed = feed.getState() == Feed.STATE_NOT_SUBSCRIBED;
+        boolean isArchived = feed.getState() == Feed.STATE_ARCHIVED;
+        boolean showSettingsButtons = !isNotSubscribed && !isArchived && getActivity() instanceof MainActivity;
+        viewBinding.header.butShowInfo.setVisibility(!isNotSubscribed ? View.VISIBLE : View.GONE);
+        viewBinding.header.butFilter.setVisibility(showSettingsButtons ? View.VISIBLE : View.GONE);
+        viewBinding.header.butShowSettings.setVisibility(showSettingsButtons ? View.VISIBLE : View.GONE);
+        viewBinding.header.butSubscribe.setVisibility(isNotSubscribed ? View.VISIBLE : View.GONE);
+        viewBinding.header.butRestore.setVisibility(isArchived ? View.VISIBLE : View.GONE);
 
-        if (!isSubscribed && feed.getLastRefreshAttempt() < System.currentTimeMillis() - 1000L * 3600 * 24) {
+        if (isNotSubscribed && feed.getLastRefreshAttempt() < System.currentTimeMillis() - 1000L * 3600 * 24) {
             FeedUpdateManager.getInstance().runOnce(getContext(), feed, true);
         }
     }
@@ -533,38 +551,60 @@ public class FeedItemlistFragment extends Fragment implements AdapterView.OnItem
         viewBinding.header.imgvCover.setOnClickListener(v -> showFeedInfo());
         viewBinding.header.headerDescriptionLabel.setOnClickListener(v -> showFeedInfo());
         viewBinding.header.butSubscribe.setOnClickListener(view -> {
+            if (feed == null) {
+                return;
+            }
             DBWriter.setFeedState(getContext(), feed, Feed.STATE_SUBSCRIBED);
             MainActivityStarter mainActivityStarter = new MainActivityStarter(getContext());
             mainActivityStarter.withOpenFeed(feed.getId());
             getActivity().finish();
             startActivity(mainActivityStarter.getIntent());
         });
-        viewBinding.header.butShowSettings.setOnClickListener(v -> {
-            if (feed != null) {
-                FeedSettingsFragment fragment = FeedSettingsFragment.newInstance(feed);
-                ((MainActivity) getActivity()).loadChildFragment(fragment, TransitionEffect.SLIDE);
+        viewBinding.header.butRestore.setOnClickListener(v -> {
+            if (feed == null) {
+                return;
             }
+            DBWriter.setFeedState(getContext(), feed, Feed.STATE_SUBSCRIBED);
         });
-        viewBinding.header.butFilter.setOnClickListener(v ->
-                FeedItemFilterDialog.newInstance(feed).show(getChildFragmentManager(), null));
+        viewBinding.header.butShowSettings.setOnClickListener(v -> {
+            if (feed == null) {
+                return;
+            }
+            ((MainActivity) getActivity()).loadChildFragment(FeedSettingsFragment.newInstance(feed));
+        });
+        viewBinding.header.butFilter.setOnClickListener(v -> {
+            if (feed == null) {
+                return;
+            }
+            FeedItemFilterDialog.newInstance(feed).show(getChildFragmentManager(), null);
+        });
         viewBinding.header.txtvFailure.setOnClickListener(v -> showErrorDetails());
+        viewBinding.header.txtvAuthor.setOnLongClickListener(view -> {
+            ClipboardUtils.copyText(viewBinding.header.txtvAuthor);
+            return true;
+        });
+        viewBinding.header.txtvTitle.setOnLongClickListener(view -> {
+            ClipboardUtils.copyText(viewBinding.header.txtvTitle);
+            return true;
+        });
     }
 
     private void showErrorDetails() {
         Maybe.fromCallable(
                 () -> {
-                    List<DownloadResult> feedDownloadLog = DBReader.getFeedDownloadLog(feedID);
-                    if (feedDownloadLog.size() == 0 || feedDownloadLog.get(0).isSuccessful()) {
+                    List<DownloadResult> feedDownloadLog = DBReader.getFeedDownloadLog(feedID, 1);
+                    if (feedDownloadLog.isEmpty() || feedDownloadLog.get(0).isSuccessful()) {
                         return null;
                     }
                     return feedDownloadLog.get(0);
                 })
-                .subscribeOn(Schedulers.io())
+                .subscribeOn(Schedulers.computation())
                 .observeOn(AndroidSchedulers.mainThread())
                 .subscribe(
-                    downloadStatus -> new DownloadLogDetailsDialog(getContext(), downloadStatus).show(),
+                    downloadStatus -> DownloadLogDetailsDialog.newInstance(downloadStatus, false)
+                            .show(getChildFragmentManager(), DownloadLogDetailsDialog.TAG),
                     error -> error.printStackTrace(),
-                    () -> new DownloadLogFragment().show(getChildFragmentManager(), null));
+                    () -> new DownloadLogFragment().show(getChildFragmentManager(), DownloadLogFragment.TAG));
     }
 
     private void showFeedInfo() {
@@ -573,7 +613,7 @@ public class FeedItemlistFragment extends Fragment implements AdapterView.OnItem
         }
         FeedInfoFragment fragment = FeedInfoFragment.newInstance(feed);
         if (getActivity() instanceof MainActivity) {
-            ((MainActivity) getActivity()).loadChildFragment(fragment, TransitionEffect.SLIDE);
+            ((MainActivity) getActivity()).loadChildFragment(fragment);
         } else {
             getActivity().getSupportFragmentManager()
                     .beginTransaction()
@@ -613,7 +653,7 @@ public class FeedItemlistFragment extends Fragment implements AdapterView.OnItem
                     int count = DBReader.getFeedEpisodeCount(feed.getId(), feed.getItemFilter());
                     return new Pair<>(feed, count);
                 })
-                .subscribeOn(Schedulers.io())
+                .subscribeOn(Schedulers.computation())
                 .observeOn(AndroidSchedulers.mainThread())
                 .subscribe(
                     result -> {
@@ -625,6 +665,8 @@ public class FeedItemlistFragment extends Fragment implements AdapterView.OnItem
                         adapter.updateItems(feed.getItems());
                         adapter.setTotalNumberOfItems(result.second);
                         updateToolbar();
+                        viewBinding.recyclerView.restoreScrollPosition(scrollPosition);
+                        scrollPosition = null;
                     }, error -> {
                         feed = null;
                         refreshHeaderView();
@@ -643,7 +685,7 @@ public class FeedItemlistFragment extends Fragment implements AdapterView.OnItem
         adapter.setDummyViews(1);
         adapter.notifyItemInserted(adapter.getItemCount() - 1);
         disposable = Observable.fromCallable(() -> loadMoreData(page))
-                .subscribeOn(Schedulers.io())
+                .subscribeOn(Schedulers.computation())
                 .observeOn(AndroidSchedulers.mainThread())
                 .subscribe(
                         items -> {
@@ -711,7 +753,7 @@ public class FeedItemlistFragment extends Fragment implements AdapterView.OnItem
         @Override
         public void onCreateContextMenu(ContextMenu menu, View v, ContextMenu.ContextMenuInfo menuInfo) {
             super.onCreateContextMenu(menu, v, menuInfo);
-            if (!inActionMode() && feed.getState() == Feed.STATE_SUBSCRIBED) {
+            if (!inActionMode() && feed.getState() != Feed.STATE_NOT_SUBSCRIBED) {
                 menu.findItem(R.id.multi_select).setVisible(true);
             }
             MenuItemUtils.setOnClickListeners(menu, FeedItemlistFragment.this::onContextItemSelected);

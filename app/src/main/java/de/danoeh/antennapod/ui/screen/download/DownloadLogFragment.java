@@ -12,16 +12,16 @@ import androidx.annotation.Nullable;
 import com.google.android.material.appbar.MaterialToolbar;
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment;
 import de.danoeh.antennapod.R;
+import de.danoeh.antennapod.databinding.DownloadLogFragmentBinding;
 import de.danoeh.antennapod.event.DownloadLogEvent;
+import de.danoeh.antennapod.model.download.DownloadResult;
 import de.danoeh.antennapod.storage.database.DBReader;
 import de.danoeh.antennapod.storage.database.DBWriter;
-import de.danoeh.antennapod.databinding.DownloadLogFragmentBinding;
-import de.danoeh.antennapod.model.download.DownloadResult;
-import de.danoeh.antennapod.ui.view.EmptyViewHandler;
-import io.reactivex.Observable;
-import io.reactivex.android.schedulers.AndroidSchedulers;
-import io.reactivex.disposables.Disposable;
-import io.reactivex.schedulers.Schedulers;
+import de.danoeh.antennapod.ui.common.EmptyViewHandler;
+import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers;
+import io.reactivex.rxjava3.core.Observable;
+import io.reactivex.rxjava3.disposables.Disposable;
+import io.reactivex.rxjava3.schedulers.Schedulers;
 import org.greenrobot.eventbus.EventBus;
 import org.greenrobot.eventbus.Subscribe;
 
@@ -33,7 +33,7 @@ import java.util.List;
  */
 public class DownloadLogFragment extends BottomSheetDialogFragment
         implements AdapterView.OnItemClickListener, MaterialToolbar.OnMenuItemClickListener {
-    private static final String TAG = "DownloadLogFragment";
+    public static final String TAG = "DownloadLogFragment";
 
     private List<DownloadResult> downloadLog = new ArrayList<>();
     private DownloadLogAdapter adapter;
@@ -80,13 +80,15 @@ public class DownloadLogFragment extends BottomSheetDialogFragment
     public void onDestroyView() {
         EventBus.getDefault().unregister(this);
         super.onDestroyView();
+        viewBinding = null;
     }
 
     @Override
     public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
         final DownloadResult item = adapter.getItem(position);
         if (item != null) {
-            new DownloadLogDetailsDialog(getContext(), item).show();
+            DownloadLogDetailsDialog.newInstance(item, true)
+                    .show(getParentFragmentManager(), DownloadLogDetailsDialog.TAG);
         }
     }
 
@@ -109,7 +111,7 @@ public class DownloadLogFragment extends BottomSheetDialogFragment
             disposable.dispose();
         }
         disposable = Observable.fromCallable(DBReader::getDownloadLog)
-                .subscribeOn(Schedulers.io())
+                .subscribeOn(Schedulers.computation())
                 .observeOn(AndroidSchedulers.mainThread())
                 .subscribe(result -> {
                     if (result != null) {

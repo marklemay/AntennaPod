@@ -46,6 +46,12 @@
             android:title="@string/notification_pref_fragment"
             android:icon="@drawable/ic_notifications"/>
 
+    <Preference
+            android:key="prefScreenParentalControl"
+            android:title="@string/pref_parental_control_title"
+            android:summary="@string/pref_parental_control_sum"
+            android:icon="@drawable/ic_supervisor_account"/>
+
     <PreferenceCategory
             android:key="project"
             android:title="@string/project_pref">
@@ -63,7 +69,7 @@
             android:icon="@drawable/ic_contribute" />
         <Preference
             android:key="prefSendBugReport"
-            android:title="@string/bug_report_title"
+            android:title="@string/report_bug_title"
             android:icon="@drawable/ic_bug" />
         <Preference
             android:key="prefAbout"

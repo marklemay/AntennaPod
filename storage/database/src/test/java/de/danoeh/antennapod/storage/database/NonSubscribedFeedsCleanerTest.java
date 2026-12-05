@@ -8,11 +8,14 @@ import de.danoeh.antennapod.model.feed.FeedMedia;
 import de.danoeh.antennapod.net.download.serviceinterface.DownloadServiceInterface;
 import de.danoeh.antennapod.net.download.serviceinterface.DownloadServiceInterfaceStub;
 import de.danoeh.antennapod.storage.preferences.PlaybackPreferences;
+import de.danoeh.antennapod.storage.preferences.UserPreferences;
+
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
@@ -121,6 +124,7 @@ public class NonSubscribedFeedsCleanerTest {
 
         // Initialize database
         PlaybackPreferences.init(context);
+        UserPreferences.init(context);
         DownloadServiceInterface.setImpl(new DownloadServiceInterfaceStub());
         PodDBAdapter.init(context);
         PodDBAdapter.deleteDatabase();
@@ -138,7 +142,7 @@ public class NonSubscribedFeedsCleanerTest {
         nonSubscribedFeedFavorite.getItems().add(createItem(nonSubscribedFeedFavorite));
 
         DBWriter.setCompleteFeed(subscribedFeed, nonSubscribedFeedFavorite, nonSubscribedFeed).get();
-        DBWriter.addFavoriteItem(nonSubscribedFeedFavorite.getItems().get(0)).get();
+        DBWriter.addFavoriteItems(Collections.singletonList(nonSubscribedFeedFavorite.getItems().get(0))).get();
 
         NonSubscribedFeedsCleaner.deleteOldNonSubscribedFeeds(context);
 

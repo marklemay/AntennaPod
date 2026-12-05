@@ -21,8 +21,8 @@ import androidx.recyclerview.widget.SimpleItemAnimator;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
 import com.google.android.material.appbar.MaterialToolbar;
-import com.google.android.material.snackbar.Snackbar;
 
+import de.danoeh.antennapod.event.MessageEvent;
 import de.danoeh.antennapod.ui.screen.SearchFragment;
 import de.danoeh.antennapod.net.download.serviceinterface.FeedUpdateManager;
 import de.danoeh.antennapod.ui.view.FloatingSelectMenu;
@@ -43,18 +43,17 @@ import de.danoeh.antennapod.event.FeedItemEvent;
 import de.danoeh.antennapod.event.FeedListUpdateEvent;
 import de.danoeh.antennapod.event.FeedUpdateRunningEvent;
 import de.danoeh.antennapod.event.PlayerStatusEvent;
-import de.danoeh.antennapod.event.UnreadItemsUpdateEvent;
 import de.danoeh.antennapod.event.playback.PlaybackPositionEvent;
 import de.danoeh.antennapod.ui.swipeactions.SwipeActions;
 import de.danoeh.antennapod.model.feed.FeedItem;
 import de.danoeh.antennapod.model.feed.FeedItemFilter;
-import de.danoeh.antennapod.ui.view.EmptyViewHandler;
-import de.danoeh.antennapod.ui.view.LiftOnScrollListener;
-import io.reactivex.Completable;
-import io.reactivex.Observable;
-import io.reactivex.android.schedulers.AndroidSchedulers;
-import io.reactivex.disposables.Disposable;
-import io.reactivex.schedulers.Schedulers;
+import de.danoeh.antennapod.ui.common.EmptyViewHandler;
+import de.danoeh.antennapod.ui.common.LiftOnScrollListener;
+import io.reactivex.rxjava3.core.Completable;
+import io.reactivex.rxjava3.core.Observable;
+import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers;
+import io.reactivex.rxjava3.disposables.Disposable;
+import io.reactivex.rxjava3.schedulers.Schedulers;
 
 /**
  * Shows unread or recently published episodes
@@ -98,7 +97,6 @@ public abstract class EpisodesListFragment extends Fragment
     @Override
     public void onPause() {
         super.onPause();
-        recyclerView.saveScrollPosition(getPrefName());
         unregisterForContextMenu(recyclerView);
     }
 
@@ -161,7 +159,6 @@ public abstract class EpisodesListFragment extends Fragment
         ((MainActivity) getActivity()).setupToolbarToggle(toolbar, displayUpArrow);
 
         recyclerView = root.findViewById(R.id.recyclerView);
-        recyclerView.setRecycledViewPool(((MainActivity) getActivity()).getRecycledViewPool());
         setupLoadMoreScrollListener();
         recyclerView.addOnScrollListener(new LiftOnScrollListener(root.findViewById(R.id.appbar)));
 
@@ -211,8 +208,7 @@ public abstract class EpisodesListFragment extends Fragment
         floatingSelectMenu.inflate(R.menu.episodes_apply_action_speeddial);
         floatingSelectMenu.setOnMenuItemClickListener(menuItem -> {
             if (listAdapter.getSelectedCount() == 0) {
-                ((MainActivity) getActivity()).showSnackbarAbovePlayer(R.string.no_items_selected_message,
-                        Snackbar.LENGTH_SHORT);
+                EventBus.getDefault().post(new MessageEvent(getString(R.string.no_items_selected_message)));
                 return false;
             }
             int confirmationString = 0;
@@ -241,8 +237,7 @@ public abstract class EpisodesListFragment extends Fragment
     }
 
     private void performMultiSelectAction(int actionItemId) {
-        EpisodeMultiSelectActionHandler handler =
-                new EpisodeMultiSelectActionHandler(((MainActivity) getActivity()), actionItemId);
+        EpisodeMultiSelectActionHandler handler = new EpisodeMultiSelectActionHandler(getActivity(), actionItemId);
         Completable.fromAction(
                 () -> {
                     handler.handleAction(listAdapter.getSelectedItems());
@@ -256,7 +251,7 @@ public abstract class EpisodesListFragment extends Fragment
                         } while (nextPage.size() == EPISODES_PER_PAGE);
                     }
                 })
-                .subscribeOn(Schedulers.io())
+                .subscribeOn(Schedulers.computation())
                 .observeOn(AndroidSchedulers.mainThread())
                 .subscribe(() -> listAdapter.endSelectMode(),
                         error -> Log.e(TAG, Log.getStackTraceString(error)));
@@ -285,7 +280,7 @@ public abstract class EpisodesListFragment extends Fragment
         listAdapter.setDummyViews(1);
         listAdapter.notifyItemInserted(listAdapter.getItemCount() - 1);
         disposable = Observable.fromCallable(() -> loadMoreData(page))
-                .subscribeOn(Schedulers.io())
+                .subscribeOn(Schedulers.computation())
                 .observeOn(AndroidSchedulers.mainThread())
                 .subscribe(
                         data -> {
@@ -332,6 +327,10 @@ public abstract class EpisodesListFragment extends Fragment
     @Subscribe(threadMode = ThreadMode.MAIN)
     public void onEventMainThread(FeedItemEvent event) {
         Log.d(TAG, "onEventMainThread() called with: " + "event = [" + event + "]");
+        if (event.unreadStatusChanged && event.items.isEmpty()) {
+            loadItems();
+            return;
+        }
         for (FeedItem item : event.items) {
             int pos = FeedItemEvent.indexOfItemWithId(episodes, item.getId());
             if (pos >= 0) {
@@ -342,6 +341,10 @@ public abstract class EpisodesListFragment extends Fragment
                 } else {
                     listAdapter.notifyItemRemoved(pos);
                 }
+            } else if (getFilter().matches(item)) {
+                // Found something new
+                loadItems();
+                return;
             }
         }
     }
@@ -350,7 +353,7 @@ public abstract class EpisodesListFragment extends Fragment
     public void onEventMainThread(PlaybackPositionEvent event) {
         for (int i = 0; i < listAdapter.getItemCount(); i++) {
             EpisodeItemViewHolder holder = (EpisodeItemViewHolder) recyclerView.findViewHolderForAdapterPosition(i);
-            if (holder != null && holder.isCurrentlyPlayingItem()) {
+            if (holder != null && holder.isPlayingItem()) {
                 holder.notifyPlaybackPositionUpdated(event);
                 break;
             }
@@ -390,11 +393,6 @@ public abstract class EpisodesListFragment extends Fragment
     }
 
     @Subscribe(threadMode = ThreadMode.MAIN)
-    public void onUnreadItemsChanged(UnreadItemsUpdateEvent event) {
-        loadItems();
-    }
-
-    @Subscribe(threadMode = ThreadMode.MAIN)
     public void onFeedListChanged(FeedListUpdateEvent event) {
         loadItems();
     }
@@ -404,19 +402,19 @@ public abstract class EpisodesListFragment extends Fragment
             disposable.dispose();
         }
         disposable = Observable.fromCallable(() -> new Pair<>(loadData(), loadTotalItemCount()))
-                .subscribeOn(Schedulers.io())
+                .subscribeOn(Schedulers.computation())
                 .observeOn(AndroidSchedulers.mainThread())
                 .subscribe(
                         data -> {
-                            final boolean restoreScrollPosition = episodes.isEmpty();
+                            final boolean firstLoaded = episodes.isEmpty();
                             episodes = data.first;
                             hasMoreItems = !(page == 1 && episodes.size() < EPISODES_PER_PAGE);
                             progressBar.setVisibility(View.GONE);
                             listAdapter.setDummyViews(0);
                             listAdapter.updateItems(episodes);
                             listAdapter.setTotalNumberOfItems(data.second);
-                            if (restoreScrollPosition) {
-                                recyclerView.restoreScrollPosition(getPrefName());
+                            if (firstLoaded) {
+                                onItemsFirstLoaded();
                             }
                             updateToolbar();
                         }, error -> {
@@ -438,9 +436,10 @@ public abstract class EpisodesListFragment extends Fragment
 
     protected abstract String getFragmentTag();
 
-    protected abstract String getPrefName();
-
     protected void updateToolbar() {
+    }
+
+    protected void onItemsFirstLoaded() {
     }
 
     @Subscribe(sticky = true, threadMode = ThreadMode.MAIN)

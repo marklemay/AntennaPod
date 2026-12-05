@@ -11,13 +11,11 @@ import de.danoeh.antennapod.model.feed.Feed;
 import de.danoeh.antennapod.net.sync.serviceinterface.SynchronizationQueue;
 import de.danoeh.antennapod.ui.chapters.ChapterUtils;
 import org.apache.commons.lang3.StringUtils;
-import org.greenrobot.eventbus.EventBus;
 
 import java.io.File;
 import java.io.InterruptedIOException;
 import java.util.concurrent.ExecutionException;
 
-import de.danoeh.antennapod.event.UnreadItemsUpdateEvent;
 import de.danoeh.antennapod.model.download.DownloadRequest;
 import de.danoeh.antennapod.model.download.DownloadResult;
 import de.danoeh.antennapod.storage.database.DBReader;
@@ -70,7 +68,6 @@ public class MediaDownloadedHandler implements Runnable {
             if (item != null && item.getTranscriptUrl() != null) {
                 String transcript = TranscriptUtils.loadTranscriptFromUrl(item.getTranscriptUrl(), true);
                 if (!StringUtils.isEmpty(transcript)) {
-                    item.setPodcastIndexTranscriptText(transcript);
                     TranscriptUtils.storeTranscript(media, transcript);
                 }
             }
@@ -102,10 +99,7 @@ public class MediaDownloadedHandler implements Runnable {
                 // setFeedItem() signals (via EventBus) that the item has been updated,
                 // so we do it after the enclosing media has been updated above,
                 // to ensure subscribers will get the updated FeedMedia as well
-                DBWriter.setFeedItem(item).get();
-                if (broadcastUnreadStateUpdate) {
-                    EventBus.getDefault().post(new UnreadItemsUpdateEvent());
-                }
+                DBWriter.setFeedItem(item, broadcastUnreadStateUpdate).get();
             }
         } catch (InterruptedException e) {
             Log.e(TAG, "MediaHandlerThread was interrupted");
@@ -115,7 +109,7 @@ public class MediaDownloadedHandler implements Runnable {
                     FeedMedia.FEEDFILETYPE_FEEDMEDIA, false, DownloadError.ERROR_DB_ACCESS_ERROR, e.getMessage());
         }
 
-        if (item != null && item.getFeed().getState() == Feed.STATE_SUBSCRIBED) {
+        if (item != null && item.getFeed().getState() != Feed.STATE_NOT_SUBSCRIBED) {
             SynchronizationQueue.getInstance().enqueueEpisodeAction(
                     new EpisodeAction.Builder(item, EpisodeAction.DOWNLOAD)
                         .currentTimestamp()

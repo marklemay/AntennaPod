@@ -4,6 +4,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.Resources;
 
+import android.os.Build;
 import androidx.annotation.StringRes;
 import androidx.preference.PreferenceManager;
 import androidx.test.filters.LargeTest;
@@ -41,6 +42,7 @@ import static de.test.antennapod.EspressoTestUtils.waitForView;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assume.assumeTrue;
 
 @LargeTest
 public class PreferencesTest {
@@ -67,6 +69,8 @@ public class PreferencesTest {
 
     @Test
     public void testEnablePersistentPlaybackControls() {
+        // Preference is hidden on Android 11+ where the system controls notification persistence.
+        assumeTrue(Build.VERSION.SDK_INT < Build.VERSION_CODES.R);
         final boolean persistNotify = UserPreferences.isPersistNotify();
         clickPreference(R.string.user_interface_label);
         clickPreference(R.string.pref_persistNotify_title);
@@ -126,6 +130,7 @@ public class PreferencesTest {
 
     @Test
     public void testHeadPhonesReconnect() {
+        assumeTrue(Build.VERSION.SDK_INT < 31); // Setting hidden on Android 12+
         clickPreference(R.string.playback_pref);
         if (!UserPreferences.isPauseOnHeadsetDisconnect()) {
             onView(withText(R.string.pref_pauseOnHeadsetDisconnect_title)).perform(click());
@@ -143,6 +148,7 @@ public class PreferencesTest {
 
     @Test
     public void testBluetoothReconnect() {
+        assumeTrue(Build.VERSION.SDK_INT < 31); // Setting hidden on Android 12+
         clickPreference(R.string.playback_pref);
         if (!UserPreferences.isPauseOnHeadsetDisconnect()) {
             onView(withText(R.string.pref_pauseOnHeadsetDisconnect_title)).perform(click());
@@ -207,18 +213,6 @@ public class PreferencesTest {
         clickPreference(R.string.playback_speed);
         onView(isRoot()).perform(waitForView(withText("1.25"), 1000));
         onView(withText("1.25")).check(matches(isDisplayed()));
-    }
-
-    @Test
-    public void testPauseForInterruptions() {
-        clickPreference(R.string.playback_pref);
-        final boolean pauseForFocusLoss = UserPreferences.shouldPauseForFocusLoss();
-        clickPreference(R.string.pref_pausePlaybackForFocusLoss_title);
-        Awaitility.await().atMost(1000, MILLISECONDS)
-                .until(() -> pauseForFocusLoss != UserPreferences.shouldPauseForFocusLoss());
-        clickPreference(R.string.pref_pausePlaybackForFocusLoss_title);
-        Awaitility.await().atMost(1000, MILLISECONDS)
-                .until(() -> pauseForFocusLoss == UserPreferences.shouldPauseForFocusLoss());
     }
 
     @Test

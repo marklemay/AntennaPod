@@ -6,7 +6,6 @@ import android.animation.AnimatorSet;
 import android.animation.ObjectAnimator;
 import android.content.ClipData;
 import android.content.ClipboardManager;
-import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.ColorFilter;
 import android.graphics.drawable.Drawable;
@@ -14,6 +13,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.util.Log;
+import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
@@ -24,15 +24,23 @@ import androidx.core.content.ContextCompat;
 import androidx.core.graphics.BlendModeColorFilterCompat;
 import androidx.core.graphics.BlendModeCompat;
 import androidx.fragment.app.Fragment;
+import androidx.media3.session.MediaController;
 import com.bumptech.glide.Glide;
 import com.bumptech.glide.RequestBuilder;
 import com.bumptech.glide.load.resource.bitmap.FitCenter;
 import com.bumptech.glide.load.resource.bitmap.RoundedCorners;
 import com.bumptech.glide.request.RequestOptions;
-import com.google.android.material.snackbar.Snackbar;
+import de.danoeh.antennapod.BuildConfig;
 import de.danoeh.antennapod.R;
-import de.danoeh.antennapod.activity.MainActivity;
+import de.danoeh.antennapod.event.MessageEvent;
+import de.danoeh.antennapod.event.PlayerStatusEvent;
 import de.danoeh.antennapod.model.feed.Feed;
+import de.danoeh.antennapod.playback.service.PlaybackService;
+import de.danoeh.antennapod.playback.service.PlaybackServiceStarter;
+import de.danoeh.antennapod.storage.database.DBReader;
+import de.danoeh.antennapod.storage.preferences.PlaybackPreferences;
+import de.danoeh.antennapod.ui.appstartintent.MainActivityStarter;
+import de.danoeh.antennapod.ui.appstartintent.MediaButtonStarter;
 import de.danoeh.antennapod.ui.appstartintent.OnlineFeedviewActivityStarter;
 import de.danoeh.antennapod.ui.chapters.ChapterUtils;
 import de.danoeh.antennapod.ui.screen.chapter.ChaptersFragment;
@@ -45,14 +53,16 @@ import de.danoeh.antennapod.model.feed.EmbeddedChapterImage;
 import de.danoeh.antennapod.model.feed.FeedMedia;
 import de.danoeh.antennapod.model.playback.Playable;
 import de.danoeh.antennapod.ui.episodes.ImageResourceUtils;
-import io.reactivex.Maybe;
-import io.reactivex.android.schedulers.AndroidSchedulers;
-import io.reactivex.disposables.Disposable;
-import io.reactivex.schedulers.Schedulers;
+import io.reactivex.rxjava3.core.Maybe;
+import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers;
+import io.reactivex.rxjava3.disposables.Disposable;
+import io.reactivex.rxjava3.schedulers.Schedulers;
 import org.apache.commons.lang3.StringUtils;
 import org.greenrobot.eventbus.EventBus;
 import org.greenrobot.eventbus.Subscribe;
 import org.greenrobot.eventbus.ThreadMode;
+
+import java.util.List;
 
 import static android.widget.LinearLayout.LayoutParams.MATCH_PARENT;
 import static android.widget.LinearLayout.LayoutParams.WRAP_CONTENT;
@@ -63,7 +73,6 @@ import static android.widget.LinearLayout.LayoutParams.WRAP_CONTENT;
 public class CoverFragment extends Fragment {
     private static final String TAG = "CoverFragment";
     private CoverFragmentBinding viewBinding;
-    private PlaybackController controller;
     private Disposable disposable;
     private int displayedChapterIndex = -1;
     private Playable media;
@@ -71,7 +80,26 @@ public class CoverFragment extends Fragment {
     @Override
     public View onCreateView(LayoutInflater inflater, ViewGroup container, Bundle savedInstanceState) {
         viewBinding = CoverFragmentBinding.inflate(inflater);
-        viewBinding.imgvCover.setOnClickListener(v -> onPlayPause());
+        viewBinding.imgvCover.setOnClickListener(v -> {
+            if (BuildConfig.USE_MEDIA3_PLAYBACK_SERVICE) {
+                if (PlaybackService.isRunning) {
+                    PlaybackController.bindToMedia3Service(getActivity(), MediaController::pause);
+                } else if (media != null) {
+                    new PlaybackServiceStarter(getContext(), media)
+                            .callEvenIfRunning(true)
+                            .start();
+                }
+                return;
+            }
+            if (PlaybackService.isRunning
+                    && PlaybackPreferences.getCurrentPlayerStatus() == PlaybackPreferences.PLAYER_STATUS_PLAYING) {
+                getContext().sendBroadcast(MediaButtonStarter.createIntent(getContext(), KeyEvent.KEYCODE_MEDIA_PAUSE));
+            } else if (media != null) {
+                new PlaybackServiceStarter(getContext(), media)
+                        .callEvenIfRunning(true)
+                        .start();
+            }
+        });
         viewBinding.openDescription.setOnClickListener(view -> ((AudioPlayerFragment) requireParentFragment())
                 .scrollToPage(AudioPlayerFragment.POS_DESCRIPTION, true));
         ColorFilter colorFilter = BlendModeColorFilterCompat.createBlendModeColorFilterCompat(
@@ -96,7 +124,7 @@ public class CoverFragment extends Fragment {
             disposable.dispose();
         }
         disposable = Maybe.<Playable>create(emitter -> {
-            Playable media = controller.getMedia();
+            Playable media = DBReader.getFeedMedia(PlaybackPreferences.getCurrentlyPlayingFeedMediaId());
             if (media != null) {
                 if (includingChapters) {
                     ChapterUtils.loadChapters(media, getContext(), false);
@@ -105,7 +133,7 @@ public class CoverFragment extends Fragment {
             } else {
                 emitter.onComplete();
             }
-        }).subscribeOn(Schedulers.io())
+        }).subscribeOn(Schedulers.computation())
                 .observeOn(AndroidSchedulers.mainThread())
                 .subscribe(media -> {
                     this.media = media;
@@ -168,11 +196,10 @@ public class CoverFragment extends Fragment {
         if (feed == null) {
             return;
         }
-        if (feed.getState() == Feed.STATE_SUBSCRIBED) {
-            Intent intent = MainActivity.getIntentToOpenFeed(getContext(), feed.getId());
-            startActivity(intent);
-        } else {
+        if (feed.getState() == Feed.STATE_NOT_SUBSCRIBED) {
             startActivity(new OnlineFeedviewActivityStarter(getContext(), feed.getDownloadUrl()).getIntent());
+        } else {
+            new MainActivityStarter(getContext()).withOpenFeed(feed.getId()).withClearTop().start();
         }
     }
 
@@ -197,9 +224,10 @@ public class CoverFragment extends Fragment {
     }
 
     private void refreshChapterData(int chapterIndex) {
-        if (chapterIndex > -1) {
-            if (media.getPosition() > media.getDuration() || chapterIndex >= media.getChapters().size() - 1) {
-                displayedChapterIndex = media.getChapters().size() - 1;
+        List<Chapter> chapters = media.getChapters();
+        if (chapterIndex > -1 && chapters != null) {
+            if (media.getPosition() > media.getDuration() || chapterIndex >= chapters.size() - 1) {
+                displayedChapterIndex = chapters.size() - 1;
                 viewBinding.butNextChapter.setVisibility(View.INVISIBLE);
             } else {
                 displayedChapterIndex = chapterIndex;
@@ -220,41 +248,37 @@ public class CoverFragment extends Fragment {
     private void seekToPrevChapter() {
         Chapter curr = getCurrentChapter();
 
-        if (controller == null || curr == null || displayedChapterIndex == -1) {
+        if (curr == null || displayedChapterIndex == -1) {
             return;
         }
 
-        if (displayedChapterIndex < 1) {
-            controller.seekTo(0);
-        } else if ((controller.getPosition() - 10000 * controller.getCurrentPlaybackSpeedMultiplier())
-                < curr.getStart()) {
-            refreshChapterData(displayedChapterIndex - 1);
-            controller.seekTo((int) media.getChapters().get(displayedChapterIndex).getStart());
-        } else {
-            controller.seekTo((int) curr.getStart());
-        }
+        PlaybackController.bindToMedia3Service(getActivity(), controller -> {
+            if (displayedChapterIndex < 1) {
+                controller.seekTo(0);
+            } else if ((controller.getCurrentPosition() - 10000 * controller.getPlaybackParameters().speed)
+                    < curr.getStart()) {
+                refreshChapterData(displayedChapterIndex - 1);
+                controller.seekTo(media.getChapters().get(displayedChapterIndex).getStart());
+            } else {
+                controller.seekTo(curr.getStart());
+            }
+        });
     }
 
     private void seekToNextChapter() {
-        if (controller == null || media == null || media.getChapters() == null
+        if (media == null || media.getChapters() == null
                 || displayedChapterIndex == -1 || displayedChapterIndex + 1 >= media.getChapters().size()) {
             return;
         }
 
         refreshChapterData(displayedChapterIndex + 1);
-        controller.seekTo((int) media.getChapters().get(displayedChapterIndex).getStart());
+        PlaybackController.bindToMedia3Service(getActivity(), controller ->
+                controller.seekTo(media.getChapters().get(displayedChapterIndex).getStart()));
     }
 
     @Override
     public void onStart() {
         super.onStart();
-        controller = new PlaybackController(getActivity()) {
-            @Override
-            public void loadMediaInfo() {
-                CoverFragment.this.loadMediaInfo(false);
-            }
-        };
-        controller.init();
         loadMediaInfo(false);
         EventBus.getDefault().register(this);
     }
@@ -263,12 +287,21 @@ public class CoverFragment extends Fragment {
     public void onStop() {
         super.onStop();
 
+        EventBus.getDefault().unregister(this);
+    }
+
+    @Override
+    public void onDestroyView() {
+        super.onDestroyView();
         if (disposable != null) {
             disposable.dispose();
         }
-        controller.release();
-        controller = null;
-        EventBus.getDefault().unregister(this);
+        viewBinding = null;
+    }
+
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onPlayerStatusEvent(PlayerStatusEvent event) {
+        loadMediaInfo(false);
     }
 
     @Subscribe(threadMode = ThreadMode.MAIN)
@@ -336,21 +369,13 @@ public class CoverFragment extends Fragment {
         }
     }
 
-    void onPlayPause() {
-        if (controller == null) {
-            return;
-        }
-        controller.playPause();
-    }
-
     private boolean copyText(String text) {
         ClipboardManager clipboardManager = ContextCompat.getSystemService(requireContext(), ClipboardManager.class);
         if (clipboardManager != null) {
             clipboardManager.setPrimaryClip(ClipData.newPlainText("AntennaPod", text));
         }
         if (Build.VERSION.SDK_INT <= 32) {
-            ((MainActivity) requireActivity()).showSnackbarAbovePlayer(
-                    getResources().getString(R.string.copied_to_clipboard), Snackbar.LENGTH_SHORT);
+            EventBus.getDefault().post(new MessageEvent(getString(R.string.copied_to_clipboard)));
         }
         return true;
     }

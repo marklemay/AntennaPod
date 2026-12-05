@@ -7,6 +7,8 @@ import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
 import androidx.annotation.NonNull;
+import androidx.core.util.Pair;
+
 import de.danoeh.antennapod.R;
 import de.danoeh.antennapod.ui.common.ConfirmationDialog;
 import de.danoeh.antennapod.storage.database.DBReader;
@@ -24,7 +26,8 @@ import java.util.List;
 public class PlaybackHistoryFragment extends EpisodesListFragment {
     public static final String TAG = "PlaybackHistoryFragment";
     private static final FeedItemFilter FILTER_HISTORY = new FeedItemFilter(
-            FeedItemFilter.IS_IN_HISTORY, FeedItemFilter.INCLUDE_NOT_SUBSCRIBED);
+            FeedItemFilter.IS_IN_HISTORY, FeedItemFilter.INCLUDE_ALL_FEED_STATES);
+    private static Pair<Integer, Integer> scrollPosition = null;
 
     @NonNull
     @Override
@@ -50,8 +53,14 @@ public class PlaybackHistoryFragment extends EpisodesListFragment {
     }
 
     @Override
-    protected String getPrefName() {
-        return TAG;
+    public void onPause() {
+        super.onPause();
+        scrollPosition = recyclerView.getScrollPosition();
+    }
+
+    @Override
+    protected void onItemsFirstLoaded() {
+        recyclerView.restoreScrollPosition(scrollPosition);
     }
 
     @Override
